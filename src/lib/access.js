@@ -13,6 +13,7 @@
 // DATABASE_URL must be an actual connection string (postgresql://user:pass@host/db),
 // not a provider dashboard/project URL.
 import postgres from "postgres";
+import { scryptSync, randomBytes, timingSafeEqual } from "crypto";
 import { TIERS, TIER_RANK, tierAtLeast, FREE_ESTIMATE_USES_PER_MONTH } from "@/lib/pricing";
 
 const SUBSCRIPTION_ACTIVE_STATUSES = ["active", "trialing", "past_due"];
@@ -319,6 +320,73 @@ export async function isDeviceAdmin(deviceId) {
   await ensureTable(sql);
   const rows = await sql`SELECT is_admin FROM device_access WHERE device_id = ${deviceId}`;
   return !!rows[0]?.is_admin;
+}
+
+// --- Self-service admin password -------------------------------------------
+// The admin password used to be exactly the ADMIN_SECRET env var, which
+// meant changing it required editing Vercel's env vars and redeploying —
+// exactly the kind of drift that caused ADMIN_SECRET to silently go stale
+// on production earlier. This lets the site owner set/change it themselves
+// from the admin panel once logged in, stored as a salted hash (never the
+// plaintext — timing-safe compared, matching standard password-storage
+// practice) in its own single-row table. ADMIN_SECRET still works as a
+// bootstrap/recovery credential for the very first login, before any DB
+// password has ever been set.
+function hashPassword(password) {
+  const salt = randomBytes(16).toString("hex");
+  const hash = scryptSync(password, salt, 64).toString("hex");
+  return `${salt}:${hash}`;
+}
+
+function verifyPasswordAgainstHash(password, stored) {
+  const [salt, hash] = (stored || "").split(":");
+  if (!salt || !hash) return false;
+  const candidate = scryptSync(password, salt, 64);
+  const expected = Buffer.from(hash, "hex");
+  if (candidate.length !== expected.length) return false;
+  return timingSafeEqual(candidate, expected);
+}
+
+async function ensureAdminSettingsTable(sql) {
+  await sql`
+    CREATE TABLE IF NOT EXISTS admin_settings (
+      id INTEGER PRIMARY KEY,
+      password_hash TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+}
+
+// Used by /api/admin/grant — the DB-stored password takes priority once
+// set; ADMIN_SECRET is the fallback so the very first login (before any DB
+// password exists) still works.
+export async function verifyAdminPassword(password) {
+  if (!password) return false;
+  const envSecret = process.env.ADMIN_SECRET;
+  const sql = getSql();
+  if (!sql) return !!envSecret && password === envSecret;
+
+  await ensureAdminSettingsTable(sql);
+  const rows = await sql`SELECT password_hash FROM admin_settings WHERE id = 1`;
+  const stored = rows[0]?.password_hash;
+  if (stored) return verifyPasswordAgainstHash(password, stored);
+  return !!envSecret && password === envSecret;
+}
+
+// Called only from /api/admin/manage, which re-verifies the caller is
+// already admin server-side before ever reaching this.
+export async function setAdminPassword(newPassword) {
+  const sql = getSql();
+  if (!sql) return { ok: false, reason: "not_configured" };
+  if (!newPassword || newPassword.length < 8) return { ok: false, reason: "too_short" };
+
+  await ensureAdminSettingsTable(sql);
+  const hash = hashPassword(newPassword);
+  await sql`
+    INSERT INTO admin_settings (id, password_hash, updated_at) VALUES (1, ${hash}, now())
+    ON CONFLICT (id) DO UPDATE SET password_hash = ${hash}, updated_at = now()
+  `;
+  return { ok: true, state: { changed: true } };
 }
 
 // Admin-panel comp/revoke of a device's tier — no payment behind these,

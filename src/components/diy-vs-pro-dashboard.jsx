@@ -1996,6 +1996,10 @@ export default function DIYvsProDashboard() {
   const [adminLookup, setAdminLookup] = useState(null);
   const [adminBusy, setAdminBusy] = useState(false);
   const [adminError, setAdminError] = useState("");
+  const [newAdminPassword, setNewAdminPassword] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState("");
+  const [passwordChanged, setPasswordChanged] = useState(false);
 
   const adminAction = async (action, extra = {}) => {
     const targetDeviceId = adminTargetId.trim();
@@ -2015,6 +2019,29 @@ export default function DIYvsProDashboard() {
       setAdminError(e.message || "Action failed — try again.");
     } finally {
       setAdminBusy(false);
+    }
+  };
+
+  // Global credential, not per-device — unlike adminAction above, this
+  // doesn't need a target device ID typed in first, so it's its own small
+  // handler rather than overloading adminAction's contract.
+  const changeAdminPassword = async () => {
+    if (newAdminPassword.length < 8) { setPasswordError("Password must be at least 8 characters."); return; }
+    setPasswordBusy(true); setPasswordError(""); setPasswordChanged(false);
+    try {
+      const response = await fetch("/api/admin/manage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ callerDeviceId: deviceId, targetDeviceId: deviceId, action: "setPassword", newPassword: newAdminPassword }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Couldn't change the password");
+      setNewAdminPassword("");
+      setPasswordChanged(true);
+    } catch (e) {
+      setPasswordError(e.message || "Couldn't change the password — try again.");
+    } finally {
+      setPasswordBusy(false);
     }
   };
 
@@ -2547,6 +2574,25 @@ export default function DIYvsProDashboard() {
               <button onClick={() => adminAction("revokeAdmin")} disabled={adminBusy}
                       className="rounded py-2 text-xs font-bold disabled:opacity-40" style={{ background: T.dangerSoft, color: T.danger }}>
                 Revoke admin
+              </button>
+            </div>
+
+            <div className="mt-4 pt-4 border-t" style={{ borderColor: T.line }}>
+              <Eyebrow color={T.amber}>Change admin password</Eyebrow>
+              <p className="mt-1 text-xs" style={{ color: T.faint }}>
+                Applies to every device — this is what unlocks /admin, not tied to your device specifically.
+              </p>
+              <input type="password" value={newAdminPassword}
+                     onChange={(e) => { setNewAdminPassword(e.target.value); setPasswordChanged(false); }}
+                     placeholder="New password (min. 8 characters)"
+                     className="mt-2 w-full rounded border px-2 py-1.5 text-sm outline-none"
+                     style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
+              {passwordError && <p className="mt-2 text-xs" style={{ color: T.danger }}>{passwordError}</p>}
+              {passwordChanged && <p className="mt-2 text-xs" style={{ color: T.diy }}>✓ Password changed.</p>}
+              <button onClick={changeAdminPassword} disabled={passwordBusy || newAdminPassword.length < 8}
+                      className="mt-2 w-full rounded py-2 text-xs font-bold disabled:opacity-40"
+                      style={{ background: T.amberSoft, color: T.amber }}>
+                {passwordBusy ? "Saving…" : "Change password"}
               </button>
             </div>
 

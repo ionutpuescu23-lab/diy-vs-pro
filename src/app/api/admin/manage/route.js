@@ -7,12 +7,17 @@
 // the CALLING device is currently is_admin in the DB. This is safe to call
 // from the browser because the check can't be spoofed client-side: we look
 // up callerDeviceId ourselves rather than trusting any flag the client sends.
-import { isDeviceAdmin, getAccessState, setAdminFlag, setDeviceTier } from "@/lib/access";
+import { isDeviceAdmin, getAccessState, setAdminFlag, setDeviceTier, setAdminPassword } from "@/lib/access";
 
 const ACTIONS = {
   grantAdmin: (id) => setAdminFlag(id, true),
   revokeAdmin: (id) => setAdminFlag(id, false),
   setTier: (id, body) => setDeviceTier(id, { tier: body.tier }),
+  // Not actually tied to `id` (targetDeviceId) — the admin password is a
+  // single global credential, not per-device — but every action here goes
+  // through the same targetDeviceId-shaped request, so the caller just
+  // passes its own deviceId along for that field.
+  setPassword: (id, body) => setAdminPassword(body.newPassword),
 };
 
 export async function POST(request) {
@@ -40,7 +45,9 @@ export async function POST(request) {
 
     const result = await handler(targetDeviceId, body);
     if (!result.ok) {
-      return Response.json({ error: result.reason === "invalid_tier" ? "Invalid tier" : "Admin storage isn't configured yet" }, { status: result.reason === "invalid_tier" ? 400 : 500 });
+      const badRequestReasons = { invalid_tier: "Invalid tier", too_short: "Password must be at least 8 characters" };
+      const message = badRequestReasons[result.reason];
+      return Response.json({ error: message || "Admin storage isn't configured yet" }, { status: message ? 400 : 500 });
     }
     return Response.json(result.state);
   } catch (err) {

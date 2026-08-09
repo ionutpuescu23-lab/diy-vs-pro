@@ -1,18 +1,16 @@
 // src/app/api/admin/grant/route.js
 // Sets/clears the is_admin flag on a device_access row. There's no login
-// system in this app, so this is the only way to grant admin — gated on a
-// server-only secret (ADMIN_SECRET) that must never be exposed client-side.
-// Intended for one-off use by the site owner (e.g. via curl), not a UI flow.
-import { setAdminFlag } from "@/lib/access";
+// system in this app, so this is the only way to grant admin. Authorization
+// checks the DB-stored admin password first (self-service changeable from
+// the admin panel once logged in — see setAdminPassword), falling back to
+// the ADMIN_SECRET env var only as a bootstrap/recovery credential for the
+// very first login before any DB password has been set.
+import { setAdminFlag, verifyAdminPassword } from "@/lib/access";
 
 export async function POST(request) {
-  const adminSecret = process.env.ADMIN_SECRET;
-  if (!adminSecret) {
-    return Response.json({ error: "Admin granting isn't configured (missing ADMIN_SECRET)" }, { status: 500 });
-  }
-
   const providedSecret = request.headers.get("x-admin-secret");
-  if (providedSecret !== adminSecret) {
+  const valid = await verifyAdminPassword(providedSecret);
+  if (!valid) {
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 

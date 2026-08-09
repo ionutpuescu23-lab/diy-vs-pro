@@ -4,3 +4,5 @@ node_modules
 npm-debug.log*
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
+.vercel
+.env*
