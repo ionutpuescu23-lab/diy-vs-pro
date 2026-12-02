@@ -1,6 +1,6 @@
 // src/app/api/design-mockup/route.js
 // Generates a "what it could look like fixed" mockup by editing the user's
-// own uploaded photo via OpenAI's image-edit endpoint (gpt-image-1). Costs
+// own uploaded photo via OpenAI's image-edit endpoint (gpt-image-2). Costs
 // real money per call (unlike Claude's per-token pricing), so this defaults
 // to "low" quality to keep per-generation cost down — it's a bonus visual,
 // not a core feature.
@@ -39,7 +39,7 @@ export async function POST(request) {
     const blob = new Blob([buffer], { type: mediaType || "image/png" });
 
     const form = new FormData();
-    form.append("model", "gpt-image-1");
+    form.append("model", "gpt-image-2");
     form.append("image", blob, "photo.png");
     form.append("prompt", prompt);
     form.append("size", "1024x1024");

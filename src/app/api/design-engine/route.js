@@ -111,7 +111,7 @@ Ground estimates in realistic current UK costs for this style/scope. Keep everyt
     const blob = new Blob([buffer], { type: mediaType || "image/png" });
 
     const form = new FormData();
-    form.append("model", "gpt-image-1");
+    form.append("model", "gpt-image-2");
     form.append("image", blob, "photo.png");
     form.append("prompt", imagePrompt);
     form.append("size", "1536x1024");
