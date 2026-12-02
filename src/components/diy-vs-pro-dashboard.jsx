@@ -92,6 +92,7 @@ const TRADES = [
   { id: "general",     name: "General Builder",          rate: 230, regulated: false },
   { id: "bricklayer",  name: "Bricklayer",               rate: 240, regulated: false },
   { id: "plasterer",   name: "Plasterer",                rate: 220, regulated: false },
+  { id: "tiler",       name: "Tiler",                    rate: 220, regulated: false },
   { id: "groundwork",  name: "Groundworker",             rate: 210, regulated: false },
   { id: "landscaper",  name: "Landscaper",               rate: 190, regulated: false },
   { id: "roofer",      name: "Roofer",                   rate: 250, regulated: false },
@@ -103,6 +104,7 @@ const TRADES = [
 // Keyword -> icon/colour lookup so material & tool cards get a relevant glyph
 // without depending on hotlinked retailer product photos.
 const MATERIAL_ICON_RULES = [
+  { test: /tile|grout/i,                       icon: Layers,      color: T.blue },
   { test: /plaster|render|skim|paint/i,        icon: PaintBucket, color: T.blue },
   { test: /membrane|damp|dpc|waterproof/i,     icon: Droplets,    color: T.pro },
   { test: /pva|sbr|bond|adhesive|glue|sealant/i,icon: Droplets,   color: T.amber },

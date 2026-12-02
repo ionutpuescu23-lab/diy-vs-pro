@@ -53,7 +53,7 @@ Respond with ONLY a raw JSON object (no markdown, no backticks) with exactly the
  "rootCause": "1-2 sentence likely root cause",
  "severity": "low" | "medium" | "high",
  "regulated": true if this needs a certified trade (gas, consumer-unit electrics, structural) else false,
- "trade": one of ["General Builder","Bricklayer","Plasterer","Groundworker","Landscaper","Roofer","Damp Specialist","Electrician (Part P)","Gas Engineer (Gas Safe)"],
+ "trade": one of ["General Builder","Bricklayer","Plasterer","Tiler","Groundworker","Landscaper","Roofer","Damp Specialist","Electrician (Part P)","Gas Engineer (Gas Safe)"],
  "estimatedDays": number,
  "diyHours": number,
  "steps": ["5-8 concise DIY fixing steps"],
