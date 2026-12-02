@@ -1597,6 +1597,46 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  // Client templates — saved "Bill to" details plus that client's usual VAT,
+  // discount and payment-terms notes, so repeat clients are one click away.
+  // Deliberately NOT under the diyvspro_session_ prefix: "Clear session" wipes
+  // the current job, but a contractor's client list should survive that.
+  const [templates, setTemplates] = usePersistentState("diyvspro_invoice_templates", []);
+  const [selectedTemplateId, setSelectedTemplateId] = useState("");
+
+  const saveTemplate = () => {
+    const name = window.prompt("Template name (e.g. the client's name):", client.name || "");
+    if (!name || !name.trim()) return;
+    const trimmed = name.trim();
+    const existing = templates.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
+    if (existing && !window.confirm(`Overwrite the existing "${existing.name}" template?`)) return;
+    const tpl = {
+      id: existing ? existing.id : String(Date.now()),
+      name: trimmed,
+      client: { ...client },
+      taxRate: meta.taxRate,
+      discountRate: meta.discountRate,
+      notes: meta.notes,
+    };
+    setTemplates(existing ? templates.map((t) => (t.id === existing.id ? tpl : t)) : [...templates, tpl]);
+    setSelectedTemplateId(tpl.id);
+  };
+
+  const loadTemplate = (id) => {
+    setSelectedTemplateId(id);
+    const tpl = templates.find((t) => t.id === id);
+    if (!tpl) return;
+    setClient({ name: "", email: "", address: "", ...tpl.client });
+    setMeta((m) => ({ ...m, taxRate: tpl.taxRate ?? m.taxRate, discountRate: tpl.discountRate ?? m.discountRate, notes: tpl.notes ?? m.notes }));
+  };
+
+  const deleteTemplate = () => {
+    const tpl = templates.find((t) => t.id === selectedTemplateId);
+    if (!tpl || !window.confirm(`Delete the "${tpl.name}" template?`)) return;
+    setTemplates(templates.filter((t) => t.id !== tpl.id));
+    setSelectedTemplateId("");
+  };
+
   // Default the invoice date to today on first mount — deferred to an effect
   // (not the initializer) for the same server/client hydration reason every
   // other usePersistentState field defers its "now"-dependent defaults.
@@ -1740,11 +1780,33 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
              title="Client Invoicing"
              description="Turn this job's materials + labour estimate into a branded, client-ready PDF invoice in one click. Bundled into CONTRACTOR.">
       <Panel title="Invoice" icon={FileText} subtitle="pulls materials + labour straight from your estimate">
-        <button onClick={prefillFromEstimate}
-                className="mb-4 flex items-center gap-1 text-xs font-bold rounded-lg py-2 px-3"
-                style={{ color: "white", background: T.pro, fontFamily: "'Archivo', sans-serif" }}>
-          <Sparkles size={14} /> Prefill from estimate
-        </button>
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <button onClick={prefillFromEstimate}
+                  className="flex items-center gap-1 text-xs font-bold rounded-lg py-2 px-3"
+                  style={{ color: "white", background: T.pro, fontFamily: "'Archivo', sans-serif" }}>
+            <Sparkles size={14} /> Prefill from estimate
+          </button>
+          <div className="flex items-center gap-2 sm:ml-auto">
+            <select value={selectedTemplateId} onChange={(e) => loadTemplate(e.target.value)}
+                    aria-label="Client templates"
+                    className="rounded border px-2 py-1.5 text-xs outline-none"
+                    style={{ borderColor: T.line, background: T.inputBg, color: T.ink }}>
+              <option value="">{templates.length ? "Load client template…" : "No client templates yet"}</option>
+              {templates.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+            <button onClick={saveTemplate}
+                    className="flex items-center gap-1 text-xs font-bold rounded-lg py-1.5 px-2 border"
+                    style={{ color: T.blue, borderColor: T.line }}>
+              <Plus size={12} /> Save client
+            </button>
+            {selectedTemplateId && (
+              <button onClick={deleteTemplate} aria-label="Delete selected template"
+                      className="p-1.5 rounded" style={{ color: T.danger }}>
+                <Trash2 size={14} />
+              </button>
+            )}
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-2">
@@ -2497,7 +2559,7 @@ export default function DIYvsProDashboard() {
                   <div className="rounded-lg border p-3 flex items-center justify-between" style={{ borderColor: T.line, background: T.paper }}>
                     <div>
                       <span className="text-sm font-semibold" style={{ color: T.ink }}>CONTRACTOR — monthly</span>
-                      <p className="text-[11px]" style={{ color: T.faint }}>Everything in PRO, plus batch uploads, client templates & API access — coming soon</p>
+                      <p className="text-[11px]" style={{ color: T.faint }}>Everything in PRO, plus client invoicing &amp; client templates. Batch uploads coming soon.</p>
                     </div>
                     <button onClick={() => startCheckout("contractor", "monthly")} disabled={checkoutBusy}
                             className="rounded py-1.5 px-3 text-sm font-bold text-white disabled:opacity-40 shrink-0 ml-2"

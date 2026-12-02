@@ -182,9 +182,9 @@ export default function PricingContent() {
               cadence="/month"
               features={[
                 "Everything in PRO",
+                "Client invoicing (PDF invoices from your estimate)",
+                "Client templates (save repeat clients)",
                 "Batch uploads — coming soon",
-                "Client templates — coming soon",
-                "API access — coming soon",
               ]}
               cta={
                 <button onClick={() => startCheckout("contractor", "monthly")} disabled={checkoutBusy || !deviceId}
