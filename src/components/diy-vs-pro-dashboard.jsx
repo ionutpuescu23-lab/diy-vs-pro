@@ -1559,6 +1559,74 @@ function DesignStudio({ deviceId, onPaywall, onAccessChange, isPro, onUpgrade })
 const gbp = (n) =>
   "£" + (isFinite(n) ? n : 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+// UK standard VAT rate. Anything else charged on an invoice is flagged so a
+// typo (e.g. 10 instead of 20) never reaches a client.
+const UK_STANDARD_VAT = 20;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// ISO yyyy-mm-dd -> UK dd/mm/yyyy for the printed invoice.
+const ukDate = (iso) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso || "-";
+};
+// jsPDF's built-in Helvetica drops some glyphs (e.g. "m²" prints as "m ").
+const pdfSafe = (t) => String(t ?? "").replace(/²/g, "2").replace(/³/g, "3");
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+const BUSINESS_DEFAULTS = {
+  name: "", legalName: "", email: "", phone: "", address: "",
+  vatNumber: "", companyNumber: "",
+  accountName: "", sortCode: "", accountNumber: "",
+};
+
+// Everything that would make the invoice wrong or unpayable. "error" blocks
+// export; "warn" is shown but doesn't stop you.
+function invoiceIssues({ business, client, meta, items, tax }) {
+  const out = [];
+  const err = (msg) => out.push({ level: "error", msg });
+  const warn = (msg) => out.push({ level: "warn", msg });
+
+  if (!business.name.trim()) err("Add your business name.");
+  if (!client.name.trim()) err("Add who the invoice is for.");
+  if (business.email && !EMAIL_RE.test(business.email.trim())) err(`Your email "${business.email}" isn't a valid address.`);
+  if (client.email && !EMAIL_RE.test(client.email.trim())) err(`Client email "${client.email}" isn't a valid address.`);
+  if (!items.some((it) => num(it.qty) * num(it.rate) > 0)) err("Add at least one line item with a price.");
+
+  const rate = num(meta.taxRate);
+  if (rate > 0 && !business.vatNumber.trim())
+    err("You're charging VAT but haven't entered a VAT number. Only VAT-registered businesses can charge VAT — set VAT to 0 or add your number.");
+  if (rate > 0 && rate !== UK_STANDARD_VAT)
+    warn(`VAT is set to ${rate}%. The UK standard rate is ${UK_STANDARD_VAT}% — double-check this is right.`);
+  if (business.vatNumber.trim() && rate === 0 && tax === 0)
+    warn("You've entered a VAT number but aren't charging VAT.");
+
+  if (meta.invoiceDate && meta.invoiceDate > todayIso()) warn(`Invoice date ${ukDate(meta.invoiceDate)} is in the future.`);
+  if (meta.dueDate && meta.invoiceDate && meta.dueDate < meta.invoiceDate) err("Due date is before the invoice date.");
+  if (!meta.dueDate) warn("No due date set.");
+  if (!meta.invoiceNumber.trim()) warn("No invoice number set.");
+
+  const hasBank = business.sortCode.trim() && business.accountNumber.trim();
+  if (!hasBank) warn("No bank details — the client won't know how to pay you.");
+  if (business.sortCode && !/^\d{2}-?\d{2}-?\d{2}$/.test(business.sortCode.replace(/\s/g, "")))
+    warn("Sort code should be 6 digits (00-00-00).");
+  if (business.accountNumber && !/^\d{8}$/.test(business.accountNumber.replace(/\s/g, "")))
+    warn("UK account numbers are 8 digits.");
+
+  return out;
+}
+
+function TextInput({ value, onChange, placeholder, rows, type = "text", invalid }) {
+  const cls = "w-full rounded border px-2 py-1.5 text-sm outline-none";
+  const style = { borderColor: invalid ? T.danger : T.line, background: T.inputBg, color: T.ink };
+  return rows ? (
+    <textarea value={value || ""} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+              rows={rows} className={cls} style={style} />
+  ) : (
+    <input type={type} value={value || ""} onChange={(e) => onChange(e.target.value)} placeholder={placeholder}
+           className={cls} style={style} />
+  );
+}
+
 function InvoiceLineRow({ item, onEdit, onRemove }) {
   const line = num(item.qty) * num(item.rate);
   return (
@@ -1586,10 +1654,13 @@ function InvoiceLineRow({ item, onEdit, onRemove }) {
 // costed out into a bill you send to the client, which is a contractor-facing
 // action rather than a homeowner-facing DIY-vs-PRO decision.
 function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trade, region, pro }) {
-  const [business, setBusiness] = usePersistentState("diyvspro_session_invoice_business", { name: "", email: "", address: "" });
+  const [storedBusiness, setBusiness] = usePersistentState("diyvspro_session_invoice_business", BUSINESS_DEFAULTS);
+  // Older saved sessions only had name/email/address — fill the new fields.
+  const business = { ...BUSINESS_DEFAULTS, ...storedBusiness };
+  const setBiz = (key) => (v) => setBusiness({ ...business, [key]: v });
   const [client, setClient] = usePersistentState("diyvspro_session_invoice_client", { name: "", email: "", address: "" });
   const [meta, setMeta] = usePersistentState("diyvspro_session_invoice_meta", {
-    invoiceNumber: "", invoiceDate: "", dueDate: "", taxRate: 0, discountRate: 0, notes: "",
+    invoiceNumber: "", invoiceDate: "", dueDate: "", workDate: "", taxRate: 0, discountRate: 0, notes: "",
   });
   const [items, setItems] = usePersistentState("diyvspro_session_invoice_items", [
     { id: 1, description: "", qty: 1, rate: 0 },
@@ -1641,7 +1712,13 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
   // (not the initializer) for the same server/client hydration reason every
   // other usePersistentState field defers its "now"-dependent defaults.
   useEffect(() => {
-    if (!meta.invoiceDate) setMeta((m) => (m.invoiceDate ? m : { ...m, invoiceDate: new Date().toISOString().slice(0, 10) }));
+    setMeta((m) => {
+      if (m.invoiceDate && m.dueDate) return m;
+      const invoiceDate = m.invoiceDate || todayIso();
+      // Default terms: 14 days from the invoice date.
+      const due = new Date(invoiceDate); due.setDate(due.getDate() + 14);
+      return { ...m, invoiceDate, dueDate: m.dueDate || due.toISOString().slice(0, 10) };
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1680,27 +1757,39 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
   const taxable = subtotal - discount;
   const tax = taxable * (num(meta.taxRate) / 100);
   const total = taxable + tax;
+  const issues = invoiceIssues({ business, client, meta, items, tax });
+  const blocking = issues.filter((i) => i.level === "error");
+  const vatLabel = `VAT @ ${num(meta.taxRate)}%`;
 
   const exportPdf = async () => {
+    if (blocking.length) { setError("Fix the issues above before exporting."); return; }
     setBusy(true); setError("");
     try {
       const { jsPDF } = await import("jspdf");
       const doc = new jsPDF({ unit: "pt", format: "a4" });
       const marginX = 48;
+      const right = 545;
+      const pageBottom = 780;
       let y = 56;
+      const ensureSpace = (needed) => { if (y + needed > pageBottom) { doc.addPage(); y = 56; } };
 
+      // Header
       doc.setFont("helvetica", "bold");
       doc.setFontSize(22);
       doc.text("INVOICE", marginX, y);
       doc.setFontSize(11);
       doc.setFont("helvetica", "normal");
-      doc.text(meta.invoiceNumber || "", 545, y, { align: "right" });
-      y += 18;
-      doc.text(`Date: ${meta.invoiceDate || "-"}`, 545, y, { align: "right" });
-      y += 14;
-      doc.text(`Due: ${meta.dueDate || "-"}`, 545, y, { align: "right" });
+      const metaLines = [
+        meta.invoiceNumber && `Invoice no: ${meta.invoiceNumber}`,
+        `Date: ${ukDate(meta.invoiceDate)}`,
+        meta.dueDate && `Due: ${ukDate(meta.dueDate)}`,
+        meta.workDate && `Work carried out: ${meta.workDate}`,
+      ].filter(Boolean);
+      let metaY = y;
+      metaLines.forEach((l) => { doc.text(pdfSafe(l), right, metaY, { align: "right" }); metaY += 14; });
 
-      y = 100;
+      // Parties
+      y = Math.max(110, metaY + 16);
       doc.setFont("helvetica", "bold");
       doc.text("From", marginX, y);
       doc.text("Bill To", 320, y);
@@ -1709,61 +1798,102 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
       const writeWrapped = (lines, x, startY, maxWidth) => {
         let yy = startY;
         lines.filter(Boolean).forEach((line) => {
-          const split = doc.splitTextToSize(line, maxWidth);
+          const split = doc.splitTextToSize(pdfSafe(line), maxWidth);
           doc.text(split, x, yy);
           yy += split.length * 14;
         });
         return yy;
       };
-      const fromEndY = writeWrapped([business.name, business.email, business.address], marginX, partiesY, 240);
-      const toEndY = writeWrapped([client.name, client.email, client.address], 320, partiesY, 240);
+      const fromEndY = writeWrapped([
+        business.name,
+        business.legalName && `${business.legalName} t/a ${business.name}`,
+        business.address,
+        business.phone,
+        business.email,
+        business.vatNumber && `VAT reg no: ${business.vatNumber}`,
+        business.companyNumber && `Company no: ${business.companyNumber}`,
+      ], marginX, partiesY, 240);
+      const toEndY = writeWrapped([client.name, client.address, client.email], 320, partiesY, 225);
 
+      // Line items
       y = Math.max(fromEndY, toEndY) + 20;
       doc.setDrawColor(220);
-      doc.line(marginX, y, 545, y);
+      doc.line(marginX, y, right, y);
       y += 16;
+      const tableHeader = () => {
+        doc.setFont("helvetica", "bold");
+        doc.text("Description", marginX, y);
+        doc.text("Qty", 360, y, { align: "right" });
+        doc.text("Rate", 450, y, { align: "right" });
+        doc.text("Amount", right, y, { align: "right" });
+        y += 8;
+        doc.line(marginX, y, right, y);
+        y += 16;
+        doc.setFont("helvetica", "normal");
+      };
+      tableHeader();
 
-      doc.setFont("helvetica", "bold");
-      doc.text("Description", marginX, y);
-      doc.text("Qty", 360, y, { align: "right" });
-      doc.text("Rate", 450, y, { align: "right" });
-      doc.text("Amount", 545, y, { align: "right" });
-      y += 8;
-      doc.line(marginX, y, 545, y);
-      y += 16;
-      doc.setFont("helvetica", "normal");
-
-      items.forEach((it) => {
-        if (y > 740) { doc.addPage(); y = 56; }
-        doc.text(it.description || "-", marginX, y, { maxWidth: 290 });
+      items.filter((it) => it.description || num(it.qty) * num(it.rate) !== 0).forEach((it) => {
+        // Wrap long descriptions instead of letting them run into the Qty column.
+        const desc = doc.splitTextToSize(pdfSafe(it.description || "-"), 280);
+        const rowH = desc.length * 14 + 4;
+        if (y + rowH > pageBottom) { doc.addPage(); y = 56; tableHeader(); }
+        doc.text(desc, marginX, y);
         doc.text(String(num(it.qty)), 360, y, { align: "right" });
         doc.text(gbp(num(it.rate)), 450, y, { align: "right" });
-        doc.text(gbp(num(it.qty) * num(it.rate)), 545, y, { align: "right" });
-        y += 18;
+        doc.text(gbp(num(it.qty) * num(it.rate)), right, y, { align: "right" });
+        y += rowH;
       });
 
+      // Totals — zero discount / zero VAT rows are left off entirely.
+      ensureSpace(90);
       y += 10;
-      doc.line(360, y, 545, y);
+      doc.line(330, y, right, y);
       y += 16;
-      [
-        ["Subtotal", gbp(subtotal)],
-        ["Discount", `-${gbp(discount)}`],
-        ["Tax", gbp(tax)],
-      ].forEach(([label, value]) => {
+      const rows = [["Subtotal", gbp(subtotal)]];
+      if (discount > 0) rows.push([`Discount (${num(meta.discountRate)}%)`, `-${gbp(discount)}`]);
+      if (tax > 0) rows.push([vatLabel, gbp(tax)]);
+      rows.forEach(([label, value]) => {
         doc.text(label, 450, y, { align: "right" });
-        doc.text(value, 545, y, { align: "right" });
+        doc.text(value, right, y, { align: "right" });
         y += 16;
       });
       doc.setFont("helvetica", "bold");
       doc.setFontSize(13);
-      doc.text("Total", 450, y, { align: "right" });
-      doc.text(gbp(total), 545, y, { align: "right" });
+      doc.text("Total due", 450, y + 2, { align: "right" });
+      doc.text(gbp(total), right, y + 2, { align: "right" });
+      y += 36;
+
+      // How to pay
+      doc.setFontSize(10);
+      if (business.sortCode || business.accountNumber) {
+        ensureSpace(80);
+        doc.setFont("helvetica", "bold");
+        doc.text("Payment details", marginX, y);
+        doc.setFont("helvetica", "normal");
+        y += 14;
+        [
+          `Bank transfer to: ${business.accountName || business.legalName || business.name}`,
+          business.sortCode && `Sort code: ${business.sortCode}`,
+          business.accountNumber && `Account no: ${business.accountNumber}`,
+          meta.invoiceNumber && `Reference: ${meta.invoiceNumber}`,
+        ].filter(Boolean).forEach((l) => { doc.text(l, marginX, y); y += 13; });
+        y += 12;
+      }
 
       if (meta.notes) {
-        y += 40;
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(10);
-        doc.text(meta.notes, marginX, y, { maxWidth: 497 });
+        const noteLines = doc.splitTextToSize(pdfSafe(meta.notes), right - marginX);
+        noteLines.forEach((l) => { ensureSpace(13); doc.text(l, marginX, y); y += 13; });
+      }
+
+      // Page numbers
+      const pages = doc.getNumberOfPages();
+      if (pages > 1) {
+        for (let p = 1; p <= pages; p++) {
+          doc.setPage(p);
+          doc.setFontSize(9);
+          doc.text(`Page ${p} of ${pages}`, right, 815, { align: "right" });
+        }
       }
 
       const filename = (meta.invoiceNumber || "invoice").replace(/[^a-z0-9\-_]/gi, "_");
@@ -1811,18 +1941,23 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="space-y-2">
             <h4 className="text-xs font-bold uppercase" style={{ color: T.faint, letterSpacing: "0.06em" }}>Your business</h4>
-            <input value={business.name} onChange={(e) => setBusiness({ ...business, name: e.target.value })}
-                   placeholder="Business name"
-                   className="w-full rounded border px-2 py-1.5 text-sm outline-none"
-                   style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
-            <input value={business.email} onChange={(e) => setBusiness({ ...business, email: e.target.value })}
-                   placeholder="Email"
-                   className="w-full rounded border px-2 py-1.5 text-sm outline-none"
-                   style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
-            <textarea value={business.address} onChange={(e) => setBusiness({ ...business, address: e.target.value })}
-                      placeholder="Address" rows={2}
-                      className="w-full rounded border px-2 py-1.5 text-sm outline-none"
-                      style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
+            <TextInput value={business.name} onChange={setBiz("name")} placeholder="Trading name (e.g. DemoFix)" />
+            <TextInput value={business.legalName} onChange={setBiz("legalName")}
+                       placeholder="Your legal name / Ltd company name (optional)" />
+            <TextInput value={business.address} onChange={setBiz("address")} placeholder="Address" rows={2} />
+            <div className="grid grid-cols-2 gap-2">
+              <TextInput value={business.phone} onChange={setBiz("phone")} placeholder="Phone" type="tel" />
+              <TextInput value={business.email} onChange={setBiz("email")} placeholder="Email" type="email"
+                         invalid={business.email && !EMAIL_RE.test(business.email.trim())} />
+              <TextInput value={business.vatNumber} onChange={setBiz("vatNumber")} placeholder="VAT no (if registered)" />
+              <TextInput value={business.companyNumber} onChange={setBiz("companyNumber")} placeholder="Company no (if Ltd)" />
+            </div>
+            <h4 className="text-xs font-bold uppercase pt-2" style={{ color: T.faint, letterSpacing: "0.06em" }}>How clients pay you</h4>
+            <TextInput value={business.accountName} onChange={setBiz("accountName")} placeholder="Account name" />
+            <div className="grid grid-cols-2 gap-2">
+              <TextInput value={business.sortCode} onChange={setBiz("sortCode")} placeholder="Sort code 00-00-00" />
+              <TextInput value={business.accountNumber} onChange={setBiz("accountNumber")} placeholder="Account no (8 digits)" />
+            </div>
           </div>
           <div className="space-y-2">
             <h4 className="text-xs font-bold uppercase" style={{ color: T.faint, letterSpacing: "0.06em" }}>Bill to</h4>
@@ -1831,9 +1966,9 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
                    className="w-full rounded border px-2 py-1.5 text-sm outline-none"
                    style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
             <input value={client.email} onChange={(e) => setClient({ ...client, email: e.target.value })}
-                   placeholder="Client email"
+                   placeholder="Client email" type="email"
                    className="w-full rounded border px-2 py-1.5 text-sm outline-none"
-                   style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
+                   style={{ borderColor: client.email && !EMAIL_RE.test(client.email.trim()) ? T.danger : T.line, background: T.inputBg, color: T.ink }} />
             <textarea value={client.address} onChange={(e) => setClient({ ...client, address: e.target.value })}
                       placeholder="Client address" rows={2}
                       className="w-full rounded border px-2 py-1.5 text-sm outline-none"
@@ -1861,7 +1996,13 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
                    className="w-full rounded border px-2 py-1.5 text-sm outline-none"
                    style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
           </label>
-          <Field label="Tax / VAT" suffix="%" value={meta.taxRate} onChange={(v) => setMeta({ ...meta, taxRate: v })} />
+          <Field label="VAT (0 if not registered)" suffix="%" value={meta.taxRate} onChange={(v) => setMeta({ ...meta, taxRate: v })} />
+          <label className="block col-span-2">
+            <span className="block text-xs mb-1" style={{ color: T.faint }}>Work carried out (dates / site)</span>
+            <TextInput value={meta.workDate} onChange={(v) => setMeta({ ...meta, workDate: v })}
+                       placeholder="e.g. 1–4 Dec 2026 at 19 Laburnum Rd" />
+          </label>
+          <Field label="Discount" suffix="%" value={meta.discountRate} onChange={(v) => setMeta({ ...meta, discountRate: v })} />
         </div>
 
         <div className="mt-4 overflow-x-auto">
@@ -1889,10 +2030,14 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
         <div className="mt-4 flex justify-end">
           <div className="w-full sm:w-64 space-y-1 text-sm" style={{ color: T.ink }}>
             <div className="flex justify-between"><span style={{ color: T.faint }}>Subtotal</span><span>{gbp(subtotal)}</span></div>
-            <div className="flex justify-between"><span style={{ color: T.faint }}>Discount</span><span>-{gbp(discount)}</span></div>
-            <div className="flex justify-between"><span style={{ color: T.faint }}>Tax</span><span>{gbp(tax)}</span></div>
+            {discount > 0 && (
+              <div className="flex justify-between"><span style={{ color: T.faint }}>Discount</span><span>-{gbp(discount)}</span></div>
+            )}
+            {tax > 0 && (
+              <div className="flex justify-between"><span style={{ color: T.faint }}>{vatLabel}</span><span>{gbp(tax)}</span></div>
+            )}
             <div className="flex justify-between font-bold pt-1 border-t" style={{ borderColor: T.line }}>
-              <span>Total</span><span>{gbp(total)}</span>
+              <span>Total due</span><span>{gbp(total)}</span>
             </div>
           </div>
         </div>
@@ -1900,14 +2045,24 @@ function InvoiceBuilder({ isContractor, onUpgrade, materials, tier, labour, trad
         <label className="block mt-4">
           <span className="block text-xs mb-1" style={{ color: T.faint }}>Notes</span>
           <textarea value={meta.notes} onChange={(e) => setMeta({ ...meta, notes: e.target.value })} rows={2}
-                    placeholder="Payment terms, bank details…"
+                    placeholder="e.g. Payment due within 14 days. Thank you for your business."
                     className="w-full rounded border px-2 py-1.5 text-sm outline-none"
                     style={{ borderColor: T.line, background: T.inputBg, color: T.ink }} />
         </label>
 
+        {issues.length > 0 && (
+          <ul className="mt-4 space-y-1 text-xs" aria-live="polite">
+            {issues.map((i) => (
+              <li key={i.msg} style={{ color: i.level === "error" ? T.danger : T.faint }}>
+                {i.level === "error" ? "✕ " : "! "}{i.msg}
+              </li>
+            ))}
+          </ul>
+        )}
+
         {error && <p className="mt-2 text-xs" style={{ color: T.danger }}>{error}</p>}
 
-        <button onClick={exportPdf} disabled={busy}
+        <button onClick={exportPdf} disabled={busy || blocking.length > 0}
                 className="mt-4 rounded-lg py-2.5 px-5 text-sm font-bold text-white flex items-center gap-2 disabled:opacity-40"
                 style={{ background: T.blue, fontFamily: "'Archivo', sans-serif", letterSpacing: "0.06em" }}>
           {busy ? <Loader2 size={16} className="animate-spin" /> : <FileText size={16} />}
